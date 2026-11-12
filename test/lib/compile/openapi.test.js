@@ -774,10 +774,12 @@ service CatalogService {
       }
     `;
 
-    test('@Core.Immutable on nav prop does not affect generated paths or schemas', () => {
-      // @Core.Immutable is only defined for scalar OData Properties, not NavigationProperties.
-      // CAP serves PATCH on the child path at runtime regardless of the annotation, so the
-      // generated OpenAPI doc must not suppress any paths or remove pages from the update schema.
+    test('@Core.Immutable on composition nav prop: omits from update schema, keeps PATCH on child path', () => {
+      // @Core.Immutable is dropped by cds-compiler for nav properties (only defined for scalar
+      // OData Property). We re-mark it via $immutableNav so the update schema omits pages —
+      // CAP silently ignores pages in a parent PATCH when the nav prop is @Core.Immutable.
+      // However, direct PATCH on the child path (/Books({ID})/pages({ID})) does work at
+      // runtime, so that route must remain in the document.
       const csn = cds.compile.to.csn(`
         ${model}
         service ShopService {
@@ -796,15 +798,15 @@ service CatalogService {
       assert(updateKey, 'ShopService.Books-update schema must exist');
       assert(readKey,   'ShopService.Books read schema must exist');
       assert(createKey, 'ShopService.Books-create schema must exist');
-      assert.notStrictEqual(schemas[updateKey].properties?.pages, undefined,
-        'pages must appear in the update schema — @Core.Immutable on a nav prop does not prevent writes at runtime');
+      assert.strictEqual(schemas[updateKey].properties?.pages, undefined,
+        'pages must not appear in Books-update — CAP silently ignores it when @Core.Immutable is set');
       assert.notStrictEqual(schemas[readKey].properties?.pages, undefined,
         'pages must appear in the read schema');
       assert.notStrictEqual(schemas[createKey].properties?.pages, undefined,
         'pages must appear in the create schema');
       const pagesPath = openapi.paths['/Books({ID})/pages({ID_1})'];
       assert(pagesPath?.get,   'GET must be present on the individual pages path');
-      assert(pagesPath?.patch, 'PATCH must be present on the individual pages path');
+      assert(pagesPath?.patch, 'PATCH must be present on the individual pages path — direct child PATCH works at runtime');
     });
   });
 });
