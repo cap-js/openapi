@@ -774,7 +774,10 @@ service CatalogService {
       }
     `;
 
-    test('omits immutable composition from update schema (single service)', () => {
+    test('@Core.Immutable on nav prop does not affect generated paths or schemas', () => {
+      // @Core.Immutable is only defined for scalar OData Properties, not NavigationProperties.
+      // CAP serves PATCH on the child path at runtime regardless of the annotation, so the
+      // generated OpenAPI doc must not suppress any paths or remove pages from the update schema.
       const csn = cds.compile.to.csn(`
         ${model}
         service ShopService {
@@ -793,83 +796,15 @@ service CatalogService {
       assert(updateKey, 'ShopService.Books-update schema must exist');
       assert(readKey,   'ShopService.Books read schema must exist');
       assert(createKey, 'ShopService.Books-create schema must exist');
-      assert.strictEqual(schemas[updateKey].properties?.pages, undefined,
-        'pages must not appear in the update schema when annotated @Core.Immutable');
+      assert.notStrictEqual(schemas[updateKey].properties?.pages, undefined,
+        'pages must appear in the update schema — @Core.Immutable on a nav prop does not prevent writes at runtime');
       assert.notStrictEqual(schemas[readKey].properties?.pages, undefined,
         'pages must appear in the read schema');
       assert.notStrictEqual(schemas[createKey].properties?.pages, undefined,
         'pages must appear in the create schema');
-      const pagesPath = openapi.paths['/Books({ID})/pages'];
-      assert(pagesPath?.get, 'GET must be present on the pages path');
-    });
-
-    test('omits immutable composition from update schema (multi-service)', () => {
-      const csn = cds.compile.to.csn(`
-        ${model}
-        service ShopService {
-          entity Books as projection on db.Books {
-            *,
-            @Core.Immutable: true
-            pages
-          };
-        }
-        service OtherService {
-          entity Books as projection on db.Books {
-            *,
-            @Core.Immutable: true
-            pages
-          };
-        }
-      `);
-      const openapi = toOpenApi(csn, { service: 'all' });
-      for (const [content, metadata] of openapi) {
-        const svcName = metadata.file;
-        const schemas = content.components.schemas;
-        const updateKey = Object.keys(schemas).find(k => k.endsWith(`${svcName}.Books-update`));
-        assert(updateKey, `${svcName}.Books-update schema must exist`);
-        assert.strictEqual(schemas[updateKey].properties?.pages, undefined,
-          `pages must not appear in the update schema of ${svcName} when annotated @Core.Immutable`);
-      }
-    });
-
-    test('omits immutable composition from update schema (dotted entity name)', () => {
-      // Service entity names with dots (e.g. Books.Hardcover) are stored as Books.Hardcover
-      // in the CSN but as Books_Hardcover in the CSDL — _restoreNavImmutable must account for this.
-      const csn = cds.compile.to.csn(`
-        ${model}
-        service ShopService {
-          entity Books.Hardcover as projection on db.Books {
-            *,
-            @Core.Immutable: true
-            pages
-          };
-          entity Pages as projection on db.Pages;
-        }
-      `);
-      const openapi = toOpenApi(csn);
-      const schemas = openapi.components.schemas;
-      const updateKey = Object.keys(schemas).find(k => k.endsWith('ShopService.Books_Hardcover-update'));
-      assert(updateKey, 'ShopService.Books_Hardcover-update schema must exist');
-      assert.strictEqual(schemas[updateKey].properties?.pages, undefined,
-        'pages must not appear in the update schema for a dotted entity name when annotated @Core.Immutable');
-    });
-
-    test('suppresses PATCH path for immutable composition (single service)', () => {
-      const csn = cds.compile.to.csn(`
-        ${model}
-        service ShopService {
-          entity Books as projection on db.Books {
-            *,
-            @Core.Immutable: true
-            pages
-          };
-        }
-      `);
-      const openapi = toOpenApi(csn);
-      const pagesPath = openapi.paths['/Books({ID})/pages'];
-      assert(pagesPath, '/Books({ID})/pages path must exist');
-      assert.strictEqual(pagesPath.patch, undefined,
-        'PATCH must not be present on an @Core.Immutable composition path');
+      const pagesPath = openapi.paths['/Books({ID})/pages({ID_1})'];
+      assert(pagesPath?.get,   'GET must be present on the individual pages path');
+      assert(pagesPath?.patch, 'PATCH must be present on the individual pages path');
     });
   });
 });
