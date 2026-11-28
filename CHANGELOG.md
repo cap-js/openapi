@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/).
 ### Deprecated
 ### Removed
 ### Fixed
+- `@Capabilities.ExpandRestrictions.NonExpandableProperties` on an entity set is now also applied to the `$expand` parameter when that entity is reached via navigation (e.g. `GET /Books({ID})/chapters`), not only on its own top-level path.
 ### Security
 
 ## [1.7.1] - 2026-11-13
