@@ -140,3 +140,162 @@ test('frozen source objects can have auxiliary overrides without being copied', 
   assert.throws(() => Object.preventExtensions(view), TypeError);
   assert.deepStrictEqual(Object.keys(view), ['nested']);
 });
+
+test('partial descriptor updates preserve existing data, accessors and attributes', () => {
+  const model = { value: { count: 1 }, get computed() { return this.value.count; } };
+  const view = auxiliaryModel(model);
+  const value = view.value;
+  Object.defineProperty(view, 'value', { writable: false });
+  assert.strictEqual(view.value, value);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'value').enumerable, true);
+  assert.strictEqual(Reflect.set(view, 'value', {}), false);
+  Object.defineProperty(view, 'computed', { enumerable: false });
+  assert.strictEqual(view.computed, 1);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'computed').get,
+    Object.getOwnPropertyDescriptor(model, 'computed').get);
+  Object.defineProperty(view, 'value', { value: { count: 2 } });
+  assert.strictEqual(view.computed, 2);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'value').writable, false);
+  assert.strictEqual(model.value.count, 1);
+});
+
+test('new local descriptors honor read-only flags and invoke setters on the receiver', () => {
+  const view = auxiliaryModel({});
+  Object.defineProperty(view, 'readonly', { value: 1, configurable: false });
+  assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'readonly').configurable, false);
+  assert.strictEqual(Reflect.set(view, 'readonly', {}), false);
+  assert.strictEqual(Reflect.deleteProperty(view, 'readonly'), false);
+  assert.strictEqual(view.readonly, Object.getOwnPropertyDescriptor(view, 'readonly').value);
+  Object.defineProperty(view, 'input', {
+    get() { return this.cached; },
+    set(value) { this.cached = value; },
+  });
+  view.input = 2;
+  assert.strictEqual(view.input, 2);
+  assert.strictEqual(view.cached, 2);
+  assert.strictEqual(Reflect.set(view, 'input', 3, view), true);
+  assert.strictEqual(view.cached, 3);
+  const input = {};
+  Object.defineProperty(view, 'identity', { set(value) { assert.strictEqual(value, input); } });
+  view.identity = input;
+  assert.strictEqual(Reflect.defineProperty(view, 'unsupported', {
+    value: {}, configurable: false, writable: false,
+  }), false);
+  assert.strictEqual(Object.hasOwn(view, 'unsupported'), false);
+  const original = view.cached;
+  Object.defineProperty(view, 'cached', { configurable: false });
+  assert.strictEqual(Reflect.defineProperty(view, 'cached', { value: {}, writable: false }), false);
+  assert.strictEqual(view.cached, original);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'cached').writable, true);
+});
+
+test('enumeration preserves reinsertion, numeric index and symbol ordering', () => {
+  const symbol = Symbol('original');
+  const added = Symbol('added');
+  const model = { first: 1, second: 2, [symbol]: true };
+  const view = auxiliaryModel(model);
+  view[2] = 'two';
+  view[0] = 'zero';
+  view[added] = true;
+  delete view.first;
+  view.first = 3;
+  assert.deepStrictEqual(Reflect.ownKeys(view), ['0', '2', 'second', 'first', symbol, added]);
+  assert.deepStrictEqual(Object.values(view), ['zero', 'two', 2, 3]);
+  const sparse = new Array(3);
+  sparse[2] = 'two';
+  const array = auxiliaryModel(sparse);
+  array[0] = 'zero';
+  assert.deepStrictEqual(Object.keys(array), ['0', '2']);
+  assert.deepStrictEqual(Object.values(array), ['zero', 'two']);
+  assert.deepStrictEqual(Object.keys(model), ['first', 'second']);
+});
+
+test('inherited writes and Reflect.set write to the receiver, not the base overlay', () => {
+  const model = { base: { value: 1 }, child: {} };
+  const view = auxiliaryModel(model);
+  const derived = Object.create(view.base);
+  derived.value = 2;
+  assert.strictEqual(Object.hasOwn(derived, 'value'), true);
+  assert.strictEqual(derived.value, 2);
+  assert.strictEqual(view.base.value, 1);
+  assert.strictEqual(Reflect.set(view.base, 'value', 3, view.child), true);
+  assert.strictEqual(view.child.value, 3);
+  assert.strictEqual(view.base.value, 1);
+  view.base.value = 4;
+  derived.value = 5;
+  assert.strictEqual(view.base.value, 4);
+  assert.strictEqual(derived.value, 5);
+  assert.strictEqual(Reflect.set(view.base, 'value', 6, 0), false);
+  const assigned = {};
+  derived.value = assigned;
+  assert.strictEqual(derived.value, assigned);
+  assert.deepStrictEqual(model, { base: { value: 1 }, child: {} });
+});
+
+test('prototype cycles are rejected for both source objects and their cached proxies', () => {
+  const model = { base: {}, child: {} };
+  const view = auxiliaryModel(model);
+  assert.strictEqual(Reflect.setPrototypeOf(view, model), false);
+  assert.strictEqual(Reflect.setPrototypeOf(view.base, model.base), false);
+  assert.strictEqual(Reflect.setPrototypeOf(view.child, model.base), true);
+  assert.strictEqual(Object.getPrototypeOf(view.child), view.base);
+  assert.strictEqual(Reflect.setPrototypeOf(view.base, model.child), false);
+  const derived = Object.create(view.base);
+  assert.strictEqual(Reflect.setPrototypeOf(view.base, derived), false);
+  assert.strictEqual(view.base.missing, undefined);
+  assert.strictEqual(view.child.missing, undefined);
+  assert.strictEqual(Object.getPrototypeOf(model.child), Object.prototype);
+});
+
+test('a constructor property alone does not make a CSN-local prototype a class prototype', () => {
+  const parent = { constructor: 'metadata', nested: { value: 1 } };
+  const model = Object.create(parent);
+  const view = auxiliaryModel(model);
+  const prototype = Object.getPrototypeOf(view);
+  assert.notStrictEqual(prototype, parent);
+  prototype.nested.value = 2;
+  assert.strictEqual(view.nested.value, 2);
+  assert.strictEqual(parent.nested.value, 1);
+});
+
+test('frozen circular graphs reuse proxies through arrays, getters, symbols and descriptors', () => {
+  const symbol = Symbol('cycle');
+  const model = { get root() { return this; }, list: [] };
+  const child = { parent: model };
+  model.list.push(child, model.list);
+  model[symbol] = child;
+  Object.defineProperty(model, 'self', { value: model });
+  Object.freeze(child);
+  Object.freeze(model.list);
+  Object.freeze(model);
+  const view = auxiliaryModel(model);
+  const effectiveChild = view.list[0];
+  for (let i = 0; i < 1000; i++) {
+    assert.strictEqual(view.self, view);
+    assert.strictEqual(view.root, view);
+    assert.strictEqual(view.list[1], view.list);
+    assert.strictEqual(effectiveChild.parent, view);
+    assert.strictEqual(view[symbol], effectiveChild);
+    assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'self').value, view);
+  }
+  Object.defineProperty(view, 'locked', { value: view, configurable: false });
+  assert.strictEqual(view.locked, view);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'locked').value, view);
+  effectiveChild.local = { root: model, child };
+  assert.strictEqual(effectiveChild.local.root, view);
+  assert.strictEqual(effectiveChild.local.child, effectiveChild);
+  assert.strictEqual(Object.hasOwn(child, 'local'), false);
+  assert.notStrictEqual(auxiliaryModel(model).self, view);
+  assert.throws(() => JSON.stringify(view), /circular/i);
+});
+
+test('wrapping deep circular graphs does not recursively traverse data properties', () => {
+  const model = {};
+  let current = model;
+  for (let i = 0; i < 10000; i++) current = current.next = {};
+  current.next = model;
+  const view = auxiliaryModel(model);
+  current = view;
+  for (let i = 0; i < 10001; i++) current = current.next;
+  assert.strictEqual(current, view);
+});

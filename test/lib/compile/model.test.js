@@ -313,3 +313,106 @@ test('OpenAPI defaults do not modify shared configuration', () => {
     cds.env.openapi = previous;
   }
 });
+
+for (const descriptor of [{ writable: false }, { value: 'Replacement description' }]) {
+  test(`EDM hooks preserve annotation descriptors when applying ${JSON.stringify(descriptor)}`, () => {
+    const model = cds.compile.to.csn(`
+      @Core.Description: 'Original description'
+      service S { entity E { key ID: UUID; } }
+    `);
+    const unchanged = snapshot(model);
+    const handler = csn => { Object.defineProperty(csn.definitions.S, '@Core.Description', descriptor); };
+    cds.on('compile.to.edmx', handler);
+    try {
+      for (let i = 0; i < 2; i++) {
+        assert.strictEqual(compileToOpenAPI(model).info.description, descriptor.value ?? 'Original description');
+        unchanged();
+      }
+    } finally {
+      cds.removeListener('compile.to.edmx', handler);
+    }
+  });
+}
+
+test('EDM hooks can reorder function parameters by deleting and reinserting them', () => {
+  const model = cds.compile.to.csn(`
+    service S { function f(optional: String, required: String not null) returns String; }
+  `);
+  const unchanged = snapshot(model);
+  const handler = csn => {
+    const params = csn.definitions['S.f'].params;
+    const optional = params.optional;
+    delete params.optional;
+    params.optional = optional;
+  };
+  cds.on('compile.to.edmx', handler);
+  try {
+    for (let i = 0; i < 2; i++) {
+      assert.deepStrictEqual(
+        compileToOpenAPI(model).paths['/f'].get.parameters.map(({ name, required }) => [name, required]),
+        [['required', true], ['optional', false]],
+      );
+      unchanged();
+    }
+  } finally {
+    cds.removeListener('compile.to.edmx', handler);
+  }
+});
+
+test('EDM-hook assignments on derived objects do not modify the base service', () => {
+  const model = cds.compile.to.csn(`
+    @Core.Description: 'Original description'
+    service S { entity E { key ID: UUID; } }
+  `);
+  const unchanged = snapshot(model);
+  const handler = csn => {
+    const derived = Object.create(csn.definitions.S);
+    derived['@Core.Description'] = 'Derived description';
+    assert.strictEqual(Object.hasOwn(derived, '@Core.Description'), true);
+  };
+  cds.on('compile.to.edmx', handler);
+  try {
+    assert.strictEqual(compileToOpenAPI(model).info.description, 'Original description');
+    unchanged();
+  } finally {
+    cds.removeListener('compile.to.edmx', handler);
+  }
+});
+
+test('EDM hooks can traverse circular runtime CSN references without wrapping proxies again', () => {
+  const model = cds.compile.for.nodejs(cds.compile.to.csn(source));
+  const unchanged = snapshot(model);
+  const handler = csn => {
+    const active = csn.definitions['mutation.AdminService.Books'];
+    for (let i = 0; i < 100; i++) {
+      assert.strictEqual(csn._4nodejs, csn);
+      assert.strictEqual(active.drafts.actives, active);
+      assert.strictEqual(active._service, csn.definitions['mutation.AdminService']);
+    }
+    active.drafts.actives['@Core.Description'] = 'Description through circular reference';
+  };
+  cds.on('compile.to.edmx', handler);
+  try {
+    for (let i = 0; i < 2; i++) {
+      const docs = [...compileToOpenAPI(model, { service: 'mutation.AdminService' })];
+      for (const [doc] of docs) {
+        assert.ok(JSON.stringify(doc).includes('Description through circular reference'));
+      }
+      unchanged();
+    }
+  } finally {
+    cds.removeListener('compile.to.edmx', handler);
+  }
+});
+
+test('circular JSON annotations are rejected by CAP with and without the overlay', () => {
+  for (const compile of [model => cds.compile.to.edm(model, { to: 'openapi' }), compileToOpenAPI]) {
+    const model = cds.compile.to.csn('service S { entity E { key ID: UUID; } }');
+    const annotation = {};
+    annotation.self = annotation;
+    model.definitions.S['@OpenAPI.Extensions'] = annotation;
+    const unchanged = snapshot(model);
+    assert.throws(() => compile(model), /circular|call stack/i);
+    if (compile === compileToOpenAPI) unchanged();
+  }
+});
