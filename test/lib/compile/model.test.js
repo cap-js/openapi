@@ -101,6 +101,57 @@ for (const [name, prepare] of [
     assert.throws(() => compileToOpenAPI(model, { service: 'mutation.AdminService' }), /mandatory after optional/);
     unchanged();
   });
+
+  test(`mandatory parameter enrichment leaves every ${name} parameter unchanged`, () => {
+    const model = prepare(cds.compile.to.csn(`
+      @protocol: 'rest'
+      service S {
+        function f(
+          @mandatory added: String,
+          @mandatory existing: String not null,
+          @mandatory explicitNullable: String,
+          optional: String
+        ) returns String;
+      }
+    `));
+    const params = model.definitions['S.f'].params;
+    params.explicitNullable.notNull = false;
+    assert.strictEqual(Object.hasOwn(params.added, 'notNull'), false);
+    assert.strictEqual(params.existing.notNull, true);
+    assert.strictEqual(Object.hasOwn(params.optional, 'notNull'), false);
+    const unchanged = snapshot(model);
+
+    for (let i = 0; i < 2; i++) {
+      const doc = compileToOpenAPI(model);
+      assert.deepStrictEqual(
+        doc.paths['/f'].get.parameters.map(({ name, required }) => [name, required]),
+        [['added', true], ['existing', true], ['explicitNullable', false], ['optional', false]],
+      );
+      assert.strictEqual(Object.hasOwn(params.added, 'notNull'), false);
+      assert.strictEqual(params.existing.notNull, true);
+      assert.strictEqual(params.explicitNullable.notNull, false);
+      assert.strictEqual(Object.hasOwn(params.optional, 'notNull'), false);
+      unchanged();
+    }
+  });
+
+  for (const protocol of [undefined, 'rest', ['odata', 'rest'], ['rest', 'odata']]) {
+    test(`service path resolution preserves the ${name} model with protocol ${JSON.stringify(protocol)}`, () => {
+      const model = prepare(cds.compile.to.csn(`
+        @path: 'catalog'
+        service S { entity Books { key ID: UUID; } }
+      `));
+      if (protocol !== undefined) model.definitions.S['@protocol'] = protocol;
+      const unchanged = snapshot(model);
+      const result = compileToOpenAPI(model, { service: 'S' });
+      const docs = result[Symbol.iterator] ? [...result].map(([doc]) => doc) : [result];
+      const protocols = Array.isArray(protocol) ? protocol : [protocol ?? 'odata'];
+      assert.deepStrictEqual(docs.map(doc => doc.servers[0].url),
+        protocols.map(kind => kind === 'rest' ? '/rest/catalog' : '/odata/v4/catalog'));
+      assert.strictEqual(Object.hasOwn(model.definitions.S, '@protocol'), protocol !== undefined);
+      unchanged();
+    });
+  }
 }
 
 test('auxiliary model preserves runtime references and redirects nested writes', () => {
@@ -138,6 +189,33 @@ test('upstream-cloned runtime drafts lose required metadata and fail without inp
   const unchanged = snapshot(cloned);
   assert.throws(() => compileToOpenAPI(cloned, { service: 'mutation.AdminService' }), /virtual.*association/s);
   unchanged();
+});
+
+test('valid runtime draft metadata survives OpenAPI compilation and downstream reuse', () => {
+  const model = cds.compile.for.nodejs(cds.compile.to.csn(`
+    namespace db;
+    entity Books { key ID: UUID; title: String; }
+    service S {
+      @odata.draft.enabled
+      entity Books as projection on db.Books;
+    }
+  `));
+  const metadata = Object.getOwnPropertyDescriptor(model.meta, 'transformation');
+  assert.strictEqual(metadata.value, 'odata');
+  assert.strictEqual(metadata.enumerable, false);
+  const draftAdmin = model.definitions['db.S.Books'].elements.DraftAdministrativeData;
+  assert.strictEqual(draftAdmin.virtual, true);
+  const unchanged = snapshot(model);
+
+  for (let i = 0; i < 2; i++) {
+    assert.ok(compileToOpenAPI(model, { service: 'db.S' }).paths['/Books']);
+    assert.deepStrictEqual(Object.getOwnPropertyDescriptor(model.meta, 'transformation'), metadata);
+    assert.strictEqual(model.definitions['db.S.Books'].elements.DraftAdministrativeData, draftAdmin);
+    assert.strictEqual(draftAdmin.virtual, true);
+    unchanged();
+  }
+  // Unlike the cloned model above, the original is still consumable downstream.
+  assert.doesNotThrow(() => cds.compile.to.edm(model, { service: 'db.S', to: 'openapi' }));
 });
 
 test('CAP linking and getter caches are stored in auxiliary state', () => {
