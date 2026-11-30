@@ -54,16 +54,37 @@ test('getters store caches locally and writes shadow original accessors', () => 
   assert.strictEqual(Object.hasOwn(model, 'input'), true);
 });
 
-test('deleting local enrichment reveals the original value again', () => {
-  const model = { value: 1 };
+test('deletion hides original and local properties from reads and reflection', () => {
+  const symbol = Symbol('metadata');
+  const model = Object.freeze({ value: 1, [symbol]: true });
   const view = auxiliaryModel(model);
-  view.value = undefined;
+  view.value = 2;
+  assert.strictEqual(delete view.value, true);
+  assert.strictEqual(delete view.value, true);
+  assert.strictEqual(delete view[symbol], true);
   assert.strictEqual(view.value, undefined);
+  assert.strictEqual(view[symbol], undefined);
+  assert.strictEqual('value' in view, false);
+  assert.strictEqual(symbol in view, false);
+  assert.strictEqual(Object.hasOwn(view, 'value'), false);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'value'), undefined);
+  assert.deepStrictEqual(Reflect.ownKeys(view), []);
+  view.value = 3;
+  Object.defineProperty(view, symbol, { value: false });
+  assert.strictEqual(view.value, 3);
+  assert.strictEqual(view[symbol], false);
+  assert.deepStrictEqual(model, { value: 1, [symbol]: true });
+});
+
+test('deleting an own property reveals inherited properties, not the original own value', () => {
+  const model = { value: 1 };
+  Object.setPrototypeOf(model, { value: 2 });
+  const view = auxiliaryModel(model);
   delete view.value;
-  assert.strictEqual(view.value, 1);
-  delete view.value;
-  assert.strictEqual(view.value, 1);
-  assert.deepStrictEqual(model, { value: 1 });
+  assert.strictEqual(view.value, 2);
+  assert.strictEqual('value' in view, true);
+  assert.strictEqual(Object.hasOwn(view, 'value'), false);
+  assert.strictEqual(model.value, 1);
 });
 
 test('prototype changes and inherited auxiliary properties leave the source untouched', () => {
@@ -89,6 +110,25 @@ test('arrays preserve their shape and allow local enrichment of entries', () => 
   assert.strictEqual(view.values[0].extra, true);
   assert.strictEqual(view.values.metadata.count, 2);
   assert.deepStrictEqual(model, { values: [{ value: 1 }, { value: 2 }] });
+});
+
+test('array mutations and length updates stay local, including frozen source arrays', () => {
+  const model = Object.freeze([1, 2, 3]);
+  const view = auxiliaryModel(model);
+  assert.strictEqual(view.push(4), 4);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(view, 'length').configurable, false);
+  assert.strictEqual(view.pop(), 4);
+  assert.strictEqual(view.shift(), 1);
+  assert.strictEqual(view.unshift(5), 3);
+  assert.deepStrictEqual(view.splice(1, 1, 6, 7), [2]);
+  assert.deepStrictEqual([...view], [5, 6, 7, 3]);
+  Object.defineProperty(view, 'length', { value: 1 });
+  view.length = 3;
+  assert.deepStrictEqual(Object.keys(view), ['0']);
+  assert.strictEqual('1' in view, false);
+  assert.strictEqual(view[2], undefined);
+  assert.strictEqual(delete view.length, false);
+  assert.deepStrictEqual(model, [1, 2, 3]);
 });
 
 test('frozen source objects can have auxiliary overrides without being copied', () => {

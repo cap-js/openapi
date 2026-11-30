@@ -135,6 +135,26 @@ for (const [name, prepare] of [
     }
   });
 
+  test(`mandatory parameters with null nullability compile in the ${name} model`, () => {
+    const model = prepare(cds.compile.to.csn(`
+      service S {
+        function f(@mandatory first: String, second: String not null, optional: String) returns String;
+      }
+    `));
+    const params = model.definitions['S.f'].params;
+    params.first.notNull = null;
+    params.optional.notNull = null;
+    const unchanged = snapshot(model);
+    for (let i = 0; i < 2; i++) {
+      const doc = compileToOpenAPI(model);
+      assert.deepStrictEqual(
+        doc.paths['/f'].get.parameters.map(({ name, required }) => [name, required]),
+        [['first', true], ['second', true], ['optional', false]],
+      );
+      unchanged();
+    }
+  });
+
   for (const protocol of [undefined, 'rest', ['odata', 'rest'], ['rest', 'odata']]) {
     test(`service path resolution preserves the ${name} model with protocol ${JSON.stringify(protocol)}`, () => {
       const model = prepare(cds.compile.to.csn(`
@@ -239,6 +259,44 @@ test('EDM hooks see auxiliary changes without modifying the input model', () => 
     const doc = compileToOpenAPI(model);
     assert.strictEqual(doc.info.description, 'Description from EDM hook');
     unchanged();
+  } finally {
+    cds.removeListener('compile.to.edmx', handler);
+  }
+});
+
+test('EDM hooks can delete annotations without modifying the input model', () => {
+  const model = cds.compile.to.csn(`
+    @Core.Description: 'Original description'
+    service S { entity E { key ID: UUID; } }
+  `);
+  const unchanged = snapshot(model);
+  const handler = csn => { delete csn.definitions.S['@Core.Description']; };
+  cds.on('compile.to.edmx', handler);
+  try {
+    for (let i = 0; i < 2; i++) {
+      const doc = compileToOpenAPI(model);
+      assert.ok(!doc.info.description?.includes('Original description'));
+      unchanged();
+    }
+  } finally {
+    cds.removeListener('compile.to.edmx', handler);
+  }
+});
+
+test('EDM hooks can push to annotation arrays without modifying the input model', () => {
+  const model = cds.compile.to.csn(`
+    @protocol: ['odata']
+    service S { entity E { key ID: UUID; } }
+  `);
+  const unchanged = snapshot(model);
+  const handler = csn => { csn.definitions.S['@protocol'].push('rest'); };
+  cds.on('compile.to.edmx', handler);
+  try {
+    for (let i = 0; i < 2; i++) {
+      const docs = [...compileToOpenAPI(model)];
+      assert.deepStrictEqual(docs.map(([, metadata]) => metadata.file), ['S.odata', 'S.rest']);
+      unchanged();
+    }
   } finally {
     cds.removeListener('compile.to.edmx', handler);
   }
