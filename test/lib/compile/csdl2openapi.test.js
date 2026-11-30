@@ -2496,6 +2496,57 @@ see [Expand](http://docs.oasis-open.org/odata/odata/v4.01/odata-v4.01-part1-prot
     assert.deepStrictEqual(expandOf("/Books('{ID}')/chapters"), ["*", "notes"], "navigation path");
   });
 
+  test("NonExpandableProperties apply when navigating to the same entity set", () => {
+    const csdl = {
+      $Reference: {
+        dummy: {
+          $Include: [
+            { $Namespace: "Org.OData.Capabilities.V1", $Alias: "Capabilities" },
+          ],
+        },
+      },
+      $EntityContainer: "this.Container",
+      this: {
+        Employee: {
+          $Kind: "EntityType",
+          $Key: ["ID"],
+          ID: {},
+          manager: {
+            $Type: "this.Employee",
+            $Kind: "NavigationProperty",
+          },
+          reports: {
+            $Type: "this.Employee",
+            $Kind: "NavigationProperty",
+            $Collection: true,
+          },
+        },
+        Container: {
+          Employees: {
+            $Type: "this.Employee",
+            $Collection: true,
+            $NavigationPropertyBinding: {
+              manager: "Employees",
+              reports: "Employees",
+            },
+            "@Capabilities.ExpandRestrictions": {
+              NonExpandableProperties: ["reports"],
+            },
+          },
+        },
+      },
+    };
+
+    const actual = lib.csdl2openapi(csdl, {});
+    const expandOf = (path) =>
+      actual.paths[path].get.parameters.find((param) => param.name === "$expand")
+        .schema.items.enum;
+
+    assert.deepStrictEqual(expandOf("/Employees"), ["*", "manager"], "entity set path");
+    assert.deepStrictEqual(expandOf("/Employees('{ID}')"), ["*", "manager"], "entity key path");
+    assert.deepStrictEqual(expandOf("/Employees('{ID}')/manager"), ["*", "manager"], "self-navigation path");
+  });
+
   test("non-expandable properties excluded from schema", () => {
     const csdl = require('./data/non-expandable.json');
     const actual = lib.csdl2openapi(csdl, {});
