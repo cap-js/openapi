@@ -781,4 +781,55 @@ service CatalogService {
     assert.strictEqual(params[1].name, 'paramB');
     assert.strictEqual(params[1].required, true);
   });
+
+  test.describe('@Core.Immutable on composition in service projection', () => {
+    const model = `
+      namespace db;
+      entity Books {
+        key ID : UUID;
+        title  : String;
+        pages  : Composition of many Pages on pages.book = $self;
+      }
+      entity Pages {
+        key ID      : UUID;
+        book        : Association to Books;
+        content     : String;
+      }
+    `;
+
+    test('@Core.Immutable on composition nav prop: omits from update schema, keeps PATCH on child path', () => {
+      // @Core.Immutable is dropped by cds-compiler for nav properties (only defined for scalar
+      // OData Property). We re-mark it via $immutableNav so the update schema omits pages —
+      // CAP silently ignores pages in a parent PATCH when the nav prop is @Core.Immutable.
+      // However, direct PATCH on the child path (/Books({ID})/pages({ID})) does work at
+      // runtime, so that route must remain in the document.
+      const csn = cds.compile.to.csn(`
+        ${model}
+        service ShopService {
+          entity Books as projection on db.Books {
+            *,
+            @Core.Immutable: true
+            pages
+          };
+        }
+      `);
+      const openapi = toOpenApi(csn);
+      const schemas = openapi.components.schemas;
+      const updateKey = Object.keys(schemas).find(k => k.endsWith('ShopService.Books-update'));
+      const readKey   = Object.keys(schemas).find(k => k.endsWith('ShopService.Books') && !k.endsWith('-create') && !k.endsWith('-update'));
+      const createKey = Object.keys(schemas).find(k => k.endsWith('ShopService.Books-create'));
+      assert(updateKey, 'ShopService.Books-update schema must exist');
+      assert(readKey,   'ShopService.Books read schema must exist');
+      assert(createKey, 'ShopService.Books-create schema must exist');
+      assert.strictEqual(schemas[updateKey].properties?.pages, undefined,
+        'pages must not appear in Books-update — CAP silently ignores it when @Core.Immutable is set');
+      assert.notStrictEqual(schemas[readKey].properties?.pages, undefined,
+        'pages must appear in the read schema');
+      assert.notStrictEqual(schemas[createKey].properties?.pages, undefined,
+        'pages must appear in the create schema');
+      const pagesPath = openapi.paths['/Books({ID})/pages({ID_1})'];
+      assert(pagesPath?.get,   'GET must be present on the individual pages path');
+      assert(pagesPath?.patch, 'PATCH must be present on the individual pages path — direct child PATCH works at runtime');
+    });
+  });
 });
